@@ -255,7 +255,7 @@ faces:
   # gallery_dir: /state/faces       # Defaults to <state_dir>/faces
   # model_dir: /state/models/face   # Defaults to <state_dir>/models/face
   auto_download: true
-  detector: scrfd_2.5g              # scrfd_2.5g | scrfd_500m | yunet (640 px)
+  detector: scrfd_2.5g              # scrfd_2.5g | scrfd_10g | scrfd_500m | yunet (640 px)
   recognizer: w600k_r50             # w600k_r50 | w600k_mbf | sface
   threads: 2
   min_det_score: 0.6

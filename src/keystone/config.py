@@ -312,7 +312,7 @@ class FacesConfig:
     gallery_dir: str = ""  # Defaults to <state_dir>/faces (<gallery_dir>/<Person Name>/*.jpg)
     model_dir: str = ""  # Defaults to <state_dir>/models/face
     auto_download: bool = True
-    detector: str = "scrfd_2.5g"  # scrfd_2.5g | scrfd_500m | yunet
+    detector: str = "scrfd_2.5g"  # scrfd_2.5g | scrfd_10g | scrfd_500m | yunet
     recognizer: str = "w600k_r50"  # w600k_r50 | w600k_mbf | sface
     threads: int = 2
     det_size: int = 640
