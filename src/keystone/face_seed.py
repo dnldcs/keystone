@@ -73,22 +73,36 @@ def select_single_face(detections: Sequence[FaceDetection]) -> tuple[FaceDetecti
     return good[0], ""
 
 
-def layout_tiles(count: int, frame_w: int, frame_h: int) -> list[tuple[int, int, int, int]]:
-    """Square ``(left, top, side, side)`` tiles, centred horizontally in the lower part of the frame."""
+def layout_tiles(
+    count: int,
+    frame_w: int,
+    frame_h: int,
+    *,
+    region: tuple[float, float, float, float] | None = None,
+    scale: float = 1.0,
+) -> list[tuple[int, int, int, int]]:
+    """Square ``(left, top, side, side)`` tiles, centred horizontally in the lower part of the frame.
+
+    ``region`` (``x1, y1, x2, y2`` frame pixels, e.g. a detection zone's bounds) confines the grid;
+    ``scale`` shrinks the tiles. Raises ``ValueError`` when the grid does not fit.
+    """
     if count <= 0:
         return []
-    side = max(16, round(frame_h * _TILE_FRAC))
-    gap = max(2, round(frame_h * _GAP_FRAC))
+    rx1, ry1, rx2, ry2 = region if region is not None else (0.0, 0.0, float(frame_w), float(frame_h))
+    side = max(16, round(frame_h * _TILE_FRAC * scale))
+    gap = max(2, round(frame_h * _GAP_FRAC * scale))
     cols = min(_TILE_COLS, count)
     rows = -(-count // cols)
-    bottom = frame_h - round(frame_h * _BOTTOM_MARGIN_FRAC)
+    bottom = round(ry2 - (ry2 - ry1) * _BOTTOM_MARGIN_FRAC)
     top0 = bottom - rows * side - (rows - 1) * gap
+    if top0 < ry1 or cols * side + (cols - 1) * gap > rx2 - rx1:
+        raise ValueError("face tiles do not fit in the region")
     tiles = []
     for i in range(count):
         r, c = divmod(i, cols)
         in_row = min(cols, count - r * cols)
         row_w = in_row * side + (in_row - 1) * gap
-        left0 = (frame_w - row_w) // 2
+        left0 = round((rx1 + rx2 - row_w) / 2)
         tiles.append((left0 + c * (side + gap), top0 + r * (side + gap), side, side))
     return tiles
 
@@ -101,9 +115,17 @@ def _box_1000(x1: float, y1: float, x2: float, y2: float, frame_w: int, frame_h:
     return (x, y, w, h)
 
 
-def place_faces(faces: Sequence[SeedFace], frame_w: int, frame_h: int) -> None:
+def place_faces(
+    faces: Sequence[SeedFace],
+    frame_w: int,
+    frame_h: int,
+    *,
+    region: tuple[float, float, float, float] | None = None,
+    scale: float = 1.0,
+) -> None:
     """Assign each face a tile and its face box (crop bbox mapped into the tile) in frame coords."""
-    for sf, tile in zip(faces, layout_tiles(len(faces), frame_w, frame_h), strict=True):
+    tiles = layout_tiles(len(faces), frame_w, frame_h, region=region, scale=scale)
+    for sf, tile in zip(faces, tiles, strict=True):
         left, top, side, _ = tile
         cw, ch = sf.face.detection.image_size
         scale = side / max(1, max(cw, ch))
@@ -112,6 +134,11 @@ def place_faces(faces: Sequence[SeedFace], frame_w: int, frame_h: int) -> None:
         sf.box_1000 = _box_1000(
             left + x1 * scale, top + y1 * scale, left + x2 * scale, top + y2 * scale, frame_w, frame_h
         )
+
+
+def face_centres(faces: Sequence[SeedFace]) -> list[tuple[float, float]]:
+    """Face box centres in Protect 0..1000 coordinates."""
+    return [(x + w / 2.0, y + h / 2.0) for x, y, w, h in (sf.box_1000 for sf in faces)]
 
 
 def compose_frame(faces: Sequence[SeedFace], frame_w: int, frame_h: int, *, quality: int = 85) -> bytes:

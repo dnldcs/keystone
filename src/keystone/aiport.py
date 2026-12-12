@@ -105,6 +105,7 @@ from .face_seed import (
     MAX_SEED_FACES,
     SeedFace,
     build_seed_payloads,
+    face_centres,
     place_faces,
     redact_payload,
     seed_tracker_ids,
@@ -4094,17 +4095,41 @@ class AiPortService:
             await self.history.record_async(*activities, emitted_by=cam.device_id)
 
     @staticmethod
-    def _seed_zones(cam: PairedCameraState, faces: list[SeedFace]) -> list[int]:
-        """Smart zones (allowing people/faces) that contain every seeded face centre; [1] without zones."""
+    def _place_seed_faces(cam: PairedCameraState, faces: list[SeedFace], frame_size: tuple[int, int]) -> list[int]:
+        """Lay the faces out inside a smart zone that allows people/faces; returns the zone IDs hit.
+
+        The default lower-centre grid is tried first, then grids fitted (and shrunk as needed) into
+        each eligible zone's bounds. Without zones every placement counts as zone 1.
+        """
+        frame_w, frame_h = frame_size
         if cam.zones is None:
+            place_faces(faces, frame_w, frame_h)
             return [1]
-        centres = [(x + w / 2.0, y + h / 2.0) for x, y, w, h in (sf.box_1000 for sf in faces)]
-        return [
-            z.zone_id
-            for z in cam.zones
-            if (z.object_types is None or z.object_types & {"person", "face"})
-            and all(point_in_polygon(cx, cy, z.polygon) for cx, cy in centres)
+        eligible = [
+            z for z in cam.zones
+            if len(z.polygon) >= 3 and (z.object_types is None or z.object_types & {"person", "face"})
         ]
+        candidates: list[tuple[tuple[float, float, float, float] | None, float]] = [(None, 1.0)]
+        for z in eligible:
+            xs, ys = [p[0] for p in z.polygon], [p[1] for p in z.polygon]
+            region = (min(xs) * frame_w / 1000, min(ys) * frame_h / 1000, max(xs) * frame_w / 1000, max(ys) * frame_h / 1000)
+            candidates += [(region, scale) for scale in (1.0, 0.8, 0.65, 0.5, 0.4)]
+        for region, scale in candidates:
+            try:
+                place_faces(faces, frame_w, frame_h, region=region, scale=scale)
+            except ValueError:
+                continue
+            centres = face_centres(faces)
+            if any(
+                ez.object_types is None or ez.object_types & {"person", "face"}
+                for ez in cam.exclude_zones
+                if len(ez.polygon) >= 3 and any(point_in_polygon(cx, cy, ez.polygon) for cx, cy in centres)
+            ):
+                continue
+            hit = [z.zone_id for z in eligible if all(point_in_polygon(cx, cy, z.polygon) for cx, cy in centres)]
+            if hit:
+                return hit
+        return []
 
     async def seed_faces(
         self,
@@ -4160,10 +4185,13 @@ class AiPortService:
             return result
 
         frame_size = (cam.width or 1920, cam.height or 1080)
-        place_faces(accepted, *frame_size)
-        zones = self._seed_zones(cam, accepted)
+        zones = self._place_seed_faces(cam, accepted, frame_size)
         if not zones:
-            raise RuntimeError("no smart detection zone contains the seeded face boxes")
+            described = [
+                {"id": z.zone_id, "types": sorted(z.object_types or []), "polygon": z.polygon}
+                for z in cam.zones or []
+            ]
+            raise RuntimeError(f"no smart detection zone contains the seeded face boxes; zones={described}")
         tracker_ids = seed_tracker_ids(seed_index, len(accepted))
         result.update(trackerIds=tracker_ids, zones=zones, nFaces=len(accepted))
 
