@@ -107,6 +107,7 @@ Native Protect Speech-to-Text: event transcripts (Protect featureFlags `supportT
 | `base_url` | empty | `KEYSTONE_STT_BASE_URL` | `openai` backend, for example `http://192.0.2.30:8000/v1`. Required when `backend: openai` is enabled. |
 | `api_key` | empty | `KEYSTONE_STT_API_KEY` | `openai` backend |
 | `window_seconds` | `0` | `KEYSTONE_STT_WINDOW_SECONDS` | `openai` only: `0` requests native segment timestamps; `1`–`30` sends voiced windows, for GPT transcription models that return text without timestamps |
+| `export_settle_seconds` | `0` | `KEYSTONE_STT_EXPORT_SETTLE_SECONDS` | Wait until the audio window ended this many seconds ago before exporting it (`0`–`120`); `20` avoids 404s and truncated clips from cameras that write recordings behind live |
 | `timeout_seconds` | `90` | `KEYSTONE_STT_TIMEOUT` | Request timeout. Greater than `0`. |
 | `max_audio_seconds` | `120` | `KEYSTONE_STT_MAX_AUDIO_SECONDS` | Most audio sent per job. Greater than `0`. |
 

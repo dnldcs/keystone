@@ -372,6 +372,9 @@ class SttConfig:
     max_audio_seconds: float = 120.0
     cuda_encoder: bool = False  # Requires fp32 and acceleration.provider: cuda
     window_seconds: float = 0.0  # openai only: JSON text with approximate window timestamps
+    # Wait until the requested audio window ended this many seconds ago before exporting it.
+    # Third-party cameras can land on disk 10-20 s behind live; an early export 404s or is cut short.
+    export_settle_seconds: float = 0.0
 
 
 @dataclass
@@ -681,6 +684,9 @@ class Config:
         stt.threads = max(1, int(stt.threads))
         stt.timeout_seconds = float(stt.timeout_seconds)
         stt.max_audio_seconds = float(stt.max_audio_seconds)
+        stt.export_settle_seconds = float(stt.export_settle_seconds or 0.0)
+        if not 0.0 <= stt.export_settle_seconds <= 120.0:
+            raise ValueError("stt.export_settle_seconds must be between 0 and 120")
         if stt.timeout_seconds <= 0 or stt.max_audio_seconds <= 0:
             raise ValueError("stt.timeout_seconds and stt.max_audio_seconds must be > 0")
         window_error = "stt.window_seconds must be 0 or between 1 and 30 seconds"
@@ -1577,6 +1583,7 @@ def load_config(
         ("STT_API_KEY", cfg.stt, "api_key", str),
         ("STT_TIMEOUT", cfg.stt, "timeout_seconds", float),
         ("STT_MAX_AUDIO_SECONDS", cfg.stt, "max_audio_seconds", float),
+        ("STT_EXPORT_SETTLE_SECONDS", cfg.stt, "export_settle_seconds", float),
         ("STT_WINDOW_SECONDS", cfg.stt, "window_seconds", float),
         ("LPR_ENABLED", cfg.lpr, "enabled", _as_bool),
         ("LPR_NATIVE_PROTECT", cfg.lpr, "native_protect", _as_bool),

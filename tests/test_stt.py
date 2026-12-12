@@ -1587,3 +1587,15 @@ async def test_real_whisper_onnx_transcription(tmp_path):
     assert "delivery" in text and "package" in text and "front door" in text
     assert segs[0]["startMs"] >= 2_500  # leading 3 s of silence is skipped, not hallucinated
     assert json.loads(json.dumps(build_stt_payload("c", "e", segs)))["stt"] == segs
+
+
+def test_export_settle_delay_waits_until_window_end_is_old_enough():
+    from keystone.worker import export_settle_delay
+
+    url = "/internal/aiprocessors/video/export?camera=c&start=1000000&end=1010000&format=mp4&skipVideo=true"
+    assert export_settle_delay(url, 0.0, 1010.0) == 0.0  # disabled
+    assert export_settle_delay(url, 20.0, 1010.0) == 20.0  # window just ended
+    assert export_settle_delay(url, 20.0, 1025.0) == 5.0  # partly settled
+    assert export_settle_delay(url, 20.0, 1100.0) == 0.0  # long settled
+    assert export_settle_delay(url, 20.0, 900.0) == 20.0  # clock skew is capped
+    assert export_settle_delay("/x?camera=c", 20.0, 1010.0) == 0.0  # no end parameter

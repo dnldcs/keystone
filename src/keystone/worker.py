@@ -1445,6 +1445,17 @@ def export_lead_seconds(url: str, headers: Mapping[str, str]) -> float:
     return lead if lead <= _MAX_EXPORT_LEAD_S else 0.0
 
 
+def export_settle_delay(url: str, settle_s: float, now_s: float) -> float:
+    """Seconds to wait so an export's ``end`` is at least ``settle_s`` in the past (0 if unknown)."""
+    if settle_s <= 0:
+        return 0.0
+    try:
+        end_s = int(dict(parse_qsl(urlsplit(url).query))["end"]) / 1000.0
+    except (KeyError, ValueError):
+        return 0.0
+    return min(settle_s, max(0.0, end_s + settle_s - now_s))
+
+
 def rewrite_export_to_mp4(url: str, window: tuple[int, int] | None = None) -> str:
     """Rewrite Protect /internal/aiprocessors/video/export format=ubv -> format=mp4 (+ optional window)."""
     parsed = urlsplit(url)
@@ -3852,6 +3863,10 @@ class WorkerService:
         # reqUrl already asks for format=mp4&skipVideo=true; keep every query param (only a
         # legacy format=ubv is rewritten).
         media_url = rewrite_export_to_mp4(self._resolve_controller_url(str(body["reqUrl"])))
+        settle = export_settle_delay(media_url, self.config.stt.export_settle_seconds, time.time())
+        if settle > 0:
+            LOG.debug("Waiting %.1fs for the STT audio window to reach Protect's disk", settle)
+            await asyncio.sleep(settle)
         media, headers = await self._fetch_media(media_url)
 
         error: Exception | None = None
