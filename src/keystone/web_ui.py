@@ -16,7 +16,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from functools import lru_cache
 from html.parser import HTMLParser
 from importlib import resources
@@ -41,6 +41,7 @@ _MAX_RENDER_THUMB_CHARS = 20_000
 _MAX_SEED_ITEMS = 60
 
 _SEED_PLACEHOLDER = "<!--keystone:initial-data-->"
+_ADMIN_MAX_BODY = 16 * 1024**2
 
 
 _SCRIPT_TYPE_KEYWORDS = frozenset({"", "module", "importmap", "speculationrules"})
@@ -247,6 +248,7 @@ def create_status_app(
     frame_cache: EventFrameCache | None = None,
     event_clips: EventClips | None = None,
     allowed_clients: Iterable[str] = (),
+    face_seed_handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
 ) -> web.Application:
     networks = [parse_peer_network(entry) for entry in allowed_clients]
 
@@ -259,7 +261,11 @@ def create_status_app(
             raise web.HTTPForbidden(text="This client is not allowed to open the dashboard")
         return await handler(request)
 
-    app = web.Application(middlewares=[only_allowed_clients] if networks else [])
+    app = web.Application(
+        middlewares=[only_allowed_clients] if networks else [],
+        # Room for the face-seed admin request (up to 8 base64 reference crops).
+        client_max_size=_ADMIN_MAX_BODY if face_seed_handler is not None else 1024**2,
+    )
 
     if history is None and events_provider is None:
         raise ValueError("A history store or events provider is required")
@@ -382,6 +388,31 @@ def create_status_app(
     app.router.add_get("/api/activity", api_activity)
     if history is not None:
         app.router.add_get("/api/history", api_history)
+    async def admin_face_seed(request: web.Request) -> web.Response:
+        assert face_seed_handler is not None
+        remote = normalize_ip(request.remote)
+        if remote is None or not ip_address(remote).is_loopback:
+            raise web.HTTPForbidden(text="Admin endpoints accept local (loopback) clients only")
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise web.HTTPBadRequest(text=f"Invalid JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(text="JSON object expected")
+        try:
+            result = await face_seed_handler(body)
+        except (ValueError, KeyError, TypeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except LookupError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except TimeoutError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except (RuntimeError, ConnectionError) as exc:
+            return web.json_response({"error": str(exc)}, status=503)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/metrics", metrics)
+    if face_seed_handler is not None:
+        app.router.add_post("/api/admin/faces/seed-protect", admin_face_seed)
     return app

@@ -224,11 +224,88 @@ def _gallery_report(recognizer) -> dict:
     return report
 
 
+def _read_manifest(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _cmd_faces_seed_protect(args: argparse.Namespace) -> int:
+    """Send one person's reference crops to the running service's local face-seed endpoint."""
+    import base64
+    import urllib.error
+    import urllib.request
+
+    from .face_seed import MAX_SEED_FACES
+
+    person_dir = Path(args.dir).expanduser().resolve()
+    slug = person_dir.name
+    name_file = person_dir / "name.txt"
+    name = name_file.read_text(encoding="utf-8").strip() if name_file.exists() else ""
+    if not name:
+        print(f"{name_file} is missing or empty", file=sys.stderr)
+        return 2
+    files = sorted((person_dir / "selected").glob("*.jpg"))[:MAX_SEED_FACES]
+    if not files:
+        print(f"No JPEGs in {person_dir / 'selected'}", file=sys.stderr)
+        return 2
+    manifest = Path(args.manifest).expanduser() if args.manifest else person_dir.parent / "seed-manifest.jsonl"
+    seeded = _read_manifest(manifest)
+    if not args.dry_run and not args.force and any(m.get("slug") == slug for m in seeded):
+        print(f"{slug} is already in {manifest}; pass --force to seed again", file=sys.stderr)
+        return 3
+    url = args.url
+    if not url:
+        cfg = _load_cli_config(args.config, log_level="WARNING")
+        url = f"http://127.0.0.1:{cfg.web.port}"
+    body = {
+        "camera_mac": args.camera,
+        "seed_index": len(seeded),
+        "dry_run": bool(args.dry_run),
+        "images": [
+            {"name": f.name, "jpeg_b64": base64.b64encode(f.read_bytes()).decode("ascii")} for f in files
+        ],
+    }
+    req = urllib.request.Request(
+        url.rstrip("/") + "/api/admin/faces/seed-protect",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:  # noqa: S310 - local admin URL
+            result = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        print(f"Seed failed ({exc.code}): {exc.read().decode('utf-8', 'replace')}", file=sys.stderr)
+        return 1
+    except urllib.error.URLError as exc:
+        print(f"Cannot reach the Keystone service at {url}: {exc.reason}", file=sys.stderr)
+        return 1
+    print(json.dumps({"slug": slug, "name": name, **result}, indent=2))
+    if result.get("status") == "sent":
+        entry = {
+            "slug": slug,
+            "name": name,
+            "camera_mac": result["cameraMac"],
+            "event_start_ms": result["eventStartMs"],
+            "event_end_ms": result["eventEndMs"],
+            "tracker_ids": result["trackerIds"],
+            "n_faces": result["nFaces"],
+            "files": result["accepted"],
+        }
+        with manifest.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        print(f"Appended {slug} to {manifest}")
+    return 0 if result.get("status") in {"sent", "dry-run"} else 1
+
+
 def _cmd_faces(args: argparse.Namespace) -> int:
     import json as _json
 
     from .face import FaceRecognizer, load_image
 
+    if args.faces_cmd == "seed-protect":
+        return _cmd_faces_seed_protect(args)
     cfg = _load_cli_config(args.config, log_level="WARNING" if args.faces_cmd == "test" and args.json else None)
     recognizer = FaceRecognizer(cfg.faces, acceleration=cfg.acceleration)
     recognizer.analyzer.prepare_sync()
@@ -693,6 +770,17 @@ def main(argv: list[str] | None = None) -> int:
     fp.add_argument("--json", action="store_true", help="Emit JSON")
     fp.add_argument("--fps", type=float, default=2.0, help="Video sampling rate")
     fp.add_argument("--max-frames", type=int, default=60, help="Max frames per video")
+    fp = faces_sub.add_parser(
+        "seed-protect",
+        help="Publish one person's reference face crops to Protect as AI Port face detections",
+    )
+    fp.add_argument("--camera", required=True, help="Paired AI Port camera MAC to publish on")
+    fp.add_argument("--dir", required=True, help="Person folder with name.txt and selected/*.jpg")
+    fp.add_argument("--dry-run", action="store_true", help="Print the payloads without sending")
+    fp.add_argument("--force", action="store_true", help="Seed even if the person is in the manifest")
+    fp.add_argument("--manifest", default=None, help="JSONL manifest (default: <dir>/../seed-manifest.jsonl)")
+    fp.add_argument("--url", default=None, help="Dashboard base URL (default: http://127.0.0.1:<web.port>)")
+    fp.add_argument("-c", "--config", default=None, help="Path to YAML config file")
 
     macos_cli.add_commands(sub)
     p_doctor = sub.add_parser("doctor", help="Check Keystone dependencies and network readiness")

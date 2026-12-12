@@ -70,6 +70,7 @@ from .aiport_detector import (
     parse_protect_lines,
     parse_protect_loiter_zones,
     parse_protect_zones,
+    point_in_polygon,
 )
 from .aiport_flv import (
     FlvStreamRelay,
@@ -101,6 +102,15 @@ from .config import (
 from .control import DeviceStateStore, join_cancelled_task
 from .embedder import Embedder
 from .face import DetectedFace, FaceRecognizer
+from .face_seed import (
+    MAX_SEED_FACES,
+    SeedFace,
+    build_seed_payloads,
+    place_faces,
+    redact_payload,
+    seed_tracker_ids,
+    select_single_face,
+)
 from .history import HistoryStore
 from .hw_probe import probe_vaapi_device as probe_vaapi_device
 from .hw_probe import probe_video_decode
@@ -971,6 +981,7 @@ class AiPortService:
             acceleration=config.acceleration,
         )
         self.snapshots = SnapshotRingBuffer(max_items=256)
+        self._face_seed_lock = asyncio.Lock()
         # Lazy: each audio model is only fetched/loaded when a camera actually enables it.
         self.audio_vad = audio_vad or SileroVadDetector(
             model_dir=Path(
@@ -4218,6 +4229,134 @@ class AiPortService:
                 activities.append(dict(item))
         if self.history is not None:
             await self.history.record_async(*activities, emitted_by=cam.device_id)
+
+    @staticmethod
+    def _seed_zones(cam: PairedCameraState, faces: list[SeedFace]) -> list[int]:
+        """Smart zones (allowing people/faces) that contain every seeded face centre; [1] without zones."""
+        if cam.zones is None:
+            return [1]
+        centres = [(x + w / 2.0, y + h / 2.0) for x, y, w, h in (sf.box_1000 for sf in faces)]
+        return [
+            z.zone_id
+            for z in cam.zones
+            if (z.object_types is None or z.object_types & {"person", "face"})
+            and all(point_in_polygon(cx, cy, z.polygon) for cx, cy in centres)
+        ]
+
+    async def seed_faces(
+        self,
+        camera_mac: str,
+        images: list[tuple[str, bytes]],
+        *,
+        seed_index: int,
+        dry_run: bool = False,
+        idle_timeout_s: float = 120.0,
+        event_seconds: float = 2.0,
+    ) -> dict[str, Any]:
+        """Publish reference face crops as one face-only smart-detect event on a paired camera.
+
+        Each image must hold exactly one quality face (Keystone's own detector, quality gates and
+        ArcFace embedder); others are skipped. Waits for any live event on the camera to finish
+        first. ``dry_run`` builds and returns the payloads (embeddings truncated) without sending.
+        """
+        device_id = camera_mac.replace(":", "").replace("-", "").strip().upper()
+        cam = self._cameras.get(device_id)
+        if cam is None:
+            raise LookupError(f"camera {device_id} is not paired with this AI Port")
+        if not self.native_faces_enabled or self.face_recognizer is None:
+            raise RuntimeError("native Protect faces are disabled (faces.enabled / faces.native_protect)")
+        if "face" not in cam.enabled_types:
+            raise RuntimeError(f"Face detection is not enabled for camera {device_id} in Protect")
+        if not images or len(images) > MAX_SEED_FACES:
+            raise ValueError(f"send 1..{MAX_SEED_FACES} images")
+        recognizer = self.face_recognizer
+        if not recognizer.analyzer.ready:
+            await asyncio.to_thread(recognizer.analyzer.prepare_sync)
+
+        accepted: list[SeedFace] = []
+        skipped: list[dict[str, str]] = []
+        for name, data in images:
+            try:
+                dets = await asyncio.to_thread(recognizer.analyzer.detect_and_embed, data)
+            except Exception as exc:  # undecodable image
+                skipped.append({"file": name, "reason": f"unreadable: {exc}"})
+                continue
+            det, reason = select_single_face(dets)
+            if det is None:
+                skipped.append({"file": name, "reason": reason})
+                continue
+            accepted.append(SeedFace(name=name, face=DetectedFace(det, data)))
+        result: dict[str, Any] = {
+            "cameraMac": device_id,
+            "dryRun": dry_run,
+            "accepted": [sf.name for sf in accepted],
+            "skipped": skipped,
+        }
+        if not accepted:
+            result["status"] = "nothing to seed"
+            return result
+
+        frame_size = (cam.width or 1920, cam.height or 1080)
+        place_faces(accepted, *frame_size)
+        zones = self._seed_zones(cam, accepted)
+        if not zones:
+            raise RuntimeError("no smart detection zone contains the seeded face boxes")
+        tracker_ids = seed_tracker_ids(seed_index, len(accepted))
+        result.update(trackerIds=tracker_ids, zones=zones, nFaces=len(accepted))
+
+        def _build() -> tuple[tuple[int, int], tuple[int, int], dict[str, Any], dict[str, Any], dict[str, bytes]]:
+            # Leave clocks are fixed up front so every snapshot exists before Protect asks for it.
+            enter_clocks = self._camera_clocks(cam, time.monotonic())
+            span = round(event_seconds * 1000)
+            leave_clocks = (enter_clocks[0] + span, enter_clocks[1] + span)
+            payloads = build_seed_payloads(
+                device_id, accepted, tracker_ids, enter_clocks=enter_clocks, leave_clocks=leave_clocks,
+                zones=zones, frame_size=frame_size,
+            )
+            return (enter_clocks, leave_clocks, *payloads)
+
+        if dry_run:
+            _, _, enter, leave, files = _build()
+            result.update(
+                status="dry-run",
+                enter=redact_payload(enter),
+                leave=redact_payload(leave),
+                snapshots={k: len(v) for k, v in files.items()},
+            )
+            return result
+
+        async with self._face_seed_lock:
+            deadline = time.monotonic() + idle_timeout_s
+            while cam.tracker is not None and cam.tracker.active:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"camera {device_id} still has a live event; try again later")
+                await asyncio.sleep(1.0)
+            enter_clocks, leave_clocks, enter, leave, files = _build()
+            for fname, data in files.items():
+                self.snapshots.put(fname, data)
+            if not await self._send_msg("EventSmartDetect", enter):
+                raise ConnectionError("AI Port is not connected to Protect")
+            LOG.info(
+                "AI Port face seed enter cam=%s trackers=%s faces=%d",
+                device_id, tracker_ids, len(accepted),
+            )
+            await asyncio.sleep(event_seconds)
+            live_overlap = cam.tracker is not None and cam.tracker.active
+            if not await self._send_msg("EventSmartDetect", leave):
+                raise ConnectionError("AI Port lost its Protect connection before the leave edge")
+            LOG.info(
+                "AI Port face seed leave cam=%s trackers=%s snaps=%d start=%d end=%d%s",
+                device_id, tracker_ids, len(leave["smartDetectSnapshots"]), enter_clocks[0], leave_clocks[0],
+                " (a live event started meanwhile)" if live_overlap else "",
+            )
+        result.update(
+            status="sent",
+            eventStartMs=enter_clocks[0],
+            eventEndMs=leave_clocks[0],
+            liveOverlap=live_overlap,
+            snapshots=sorted(files),
+        )
+        return result
 
     @contextlib.contextmanager
     def _live_detection(self) -> Iterator[None]:
