@@ -337,3 +337,31 @@ async def test_admin_face_seed_route_absent_without_handler():
     app = create_status_app(lambda: {}, lambda: [])
     async with TestClient(TestServer(app)) as client:
         assert (await client.post("/api/admin/faces/seed-protect", json={})).status in {404, 405}
+
+
+def test_layout_tiles_fits_region_or_raises():
+    region = (960.0, 540.0, 1920.0, 1080.0)  # bottom-right quarter
+    tiles = layout_tiles(8, 1920, 1080, region=region, scale=0.5)
+    for left, top, side, _ in tiles:
+        assert left >= 960 and left + side <= 1920 and top >= 540 and top + side <= 1080
+    with pytest.raises(ValueError):
+        layout_tiles(8, 1920, 1080, region=(0.0, 900.0, 300.0, 1080.0))
+
+
+async def test_seed_faces_fits_faces_into_a_small_zone(tmp_path, monkeypatch):
+    images, per = _images()
+    svc = _service(tmp_path, _FakeAnalyzer(per))
+    cam = PairedCameraState(device_id="CAM1", stream_url="rtsp://x", enabled_types={"face"})
+    cam.zones = [
+        SmartZone(zone_id=1, polygon=[(0, 0), (1000, 0), (1000, 150), (0, 150)], object_types={"vehicle"}),
+        SmartZone(zone_id=3, polygon=[(600, 500), (950, 500), (950, 950), (600, 950)], object_types={"person"}),
+    ]
+    svc._cameras["CAM1"] = cam
+    result = await svc.seed_faces("CAM1", images, seed_index=0, dry_run=True)
+    assert result["zones"] == [3]
+    for d in result["enter"]["descriptors"]:
+        x, y, w, h = d["coord"]
+        assert 600 <= x + w / 2 <= 950 and 500 <= y + h / 2 <= 950
+    cam.zones = [SmartZone(zone_id=1, polygon=[(0, 0), (1000, 0), (1000, 150), (0, 150)], object_types={"vehicle"})]
+    with pytest.raises(RuntimeError, match="zones="):
+        await svc.seed_faces("CAM1", images, seed_index=0, dry_run=True)
