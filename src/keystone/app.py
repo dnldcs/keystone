@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import errno
 import logging
 from typing import Any
@@ -303,6 +305,29 @@ class KeystoneRuntime:
     def get_activity(self) -> list[dict[str, Any]]:
         return self.history.latest_activity()
 
+    async def _seed_faces(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Local admin hook: publish reference face crops to Protect through the AI Port.
+
+        Body: ``{"camera_mac", "images": [{"name", "jpeg_b64"}], "seed_index", "dry_run"}``.
+        """
+        if self.aiport is None:
+            raise RuntimeError("the AI Port is not enabled")
+        raw_images = body.get("images")
+        if not isinstance(raw_images, list) or not raw_images:
+            raise ValueError("images must be a non-empty list of {name, jpeg_b64}")
+        images: list[tuple[str, bytes]] = []
+        for item in raw_images:
+            try:
+                images.append((str(item["name"]), base64.b64decode(item["jpeg_b64"], validate=True)))
+            except (KeyError, TypeError, binascii.Error) as exc:
+                raise ValueError(f"bad image entry: {exc}") from exc
+        return await self.aiport.seed_faces(
+            str(body.get("camera_mac") or ""),
+            images,
+            seed_index=int(body.get("seed_index") or 0),
+            dry_run=bool(body.get("dry_run", False)),
+        )
+
     def _live_activity(self) -> list[dict[str, Any]]:
         items = list(self.worker.recent_activity) if self.worker else []
         if self.aiport:
@@ -556,6 +581,7 @@ class KeystoneRuntime:
                 history=self.history,
                 allowed_clients=self.config.web.allowed_clients,
                 frame_cache=self.frame_cache,
+                face_seed_handler=self._seed_faces if self.config.aiport.enabled else None,
             )
             self._web_runner = web.AppRunner(ui_app, access_log=None)
             await self._web_runner.setup()
