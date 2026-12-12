@@ -319,6 +319,7 @@ stt:
   # base_url: http://gpu-box:8000/v1        # openai backend (speaches, whisper.cpp server, OpenAI…)
   # api_key: ""
   window_seconds: 0                 # openai only: 0 uses native timestamps, 1–30 uses voiced windows
+  export_settle_seconds: 0          # Wait until the audio window is this old before exporting (20 for cameras that record behind live)
   timeout_seconds: 90
   max_audio_seconds: 120
 

@@ -92,6 +92,7 @@ OpenAI's hosted `whisper-1` is scheduled to shut down on February 26, 2027. See 
 | `base_url` | | `openai` backend server, such as `http://192.0.2.20:8000/v1`. |
 | `api_key` | `""` | `openai` backend key, or set `KEYSTONE_STT_API_KEY`. |
 | `window_seconds` | `0` | `openai` only: `0` uses native timestamps, `1`–`30` uses voiced windows. |
+| `export_settle_seconds` | `0` | Wait until the event's audio window ended this many seconds ago before exporting it (`0`–`120`). Third-party cameras can write recordings 10–20 s behind live, so an early export returns 404 or a clip cut short; `20` fixes that at the cost of later transcripts. |
 | `timeout_seconds` | `90` | Time limit for a transcription. |
 | `max_audio_seconds` | `120` | Most audio sent or transcribed per job. |
 
