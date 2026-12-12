@@ -50,7 +50,7 @@ The default InsightFace weights are licensed for non-commercial research. YuNet 
 | `gallery_dir` | `<state_dir>/faces` | `KEYSTONE_FACES_GALLERY_DIR` | Known-faces photo folders |
 | `model_dir` | `<state_dir>/models/face` | `KEYSTONE_FACES_MODEL_DIR` | Model folder |
 | `auto_download` | `true` | `KEYSTONE_FACES_AUTO_DOWNLOAD` | Download SHA-256-verified weights on first use. For offline YuNet/SFace, place the files in `model_dir` and set `false`. |
-| `detector` | `scrfd_2.5g` | — | `scrfd_2.5g`, `scrfd_500m` or `yunet` (640 px) |
+| `detector` | `scrfd_2.5g` | — | `scrfd_2.5g`, `scrfd_10g` (buffalo_l, better on small and profile faces, about 1.4× the cost), `scrfd_500m` or `yunet` (640 px) |
 | `recognizer` | `w600k_r50` | — | `w600k_r50`, `w600k_mbf` or `sface` |
 | `det_size` | `640` | — | Detector input size. Use `640` with `yunet`. |
 | `threads` | `2` | `KEYSTONE_FACES_THREADS` | ONNX threads |

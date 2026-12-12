@@ -95,6 +95,13 @@ DETECTOR_MODELS: dict[str, FaceModelSpec] = {
         "buffalo_m/det_2.5g.onnx",
         "041f73f47371333d1d17a6fee6c8ab4e6aecabefe398ff32cca4e2d5eaee0af9",
     ),
+    # SCRFD-10GF from the buffalo_l pack: same outputs and decoder as 2.5g, higher recall on
+    # small/profile faces (WIDER FACE hard AP 83.1 vs 77.9), ~1.4x the 2.5g cost.
+    "scrfd_10g": FaceModelSpec(
+        "buffalo_l",
+        "det_10g.onnx",
+        "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
+    ),
     "scrfd_500m": FaceModelSpec(
         "buffalo_sc",
         "det_500m.onnx",
